@@ -18,3 +18,5 @@ python -m grubengeraet.visualizer -p data.json -o "images/authors_per_year.png" 
 python -m grubengeraet.visualizer -p data.json -o "images/posts_per_author.png" -f posts_per_author_per_year_bar
 python -m grubengeraet.visualizer -p data.json -o "images/words_per_post.png" -f top_n_words_per_message_bar
 python -m grubengeraet.visualizer -p data.json -o "images/letter_occurrences.png" -f letter_occurrences_bar
+python -m grubengeraet.visualizer -p data.json -o "images/letters_per_symbol.png" -f top_n_letters_per_punctuation
+python -m grubengeraet.visualizer -p data.json -o "images/letters_per_symbol_dist.png" -f top_n_punctuation_distribution

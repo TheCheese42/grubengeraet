@@ -1,11 +1,12 @@
 import math
 import string
 from collections import Counter
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
 from itertools import chain
 from operator import itemgetter
-from typing import Any, Generator, Literal, Optional
+from typing import Any, Literal
 
 import emoji
 import numpy as np
@@ -24,8 +25,8 @@ class DataExtractor:
     def __init__(
         self,
         df: pd.DataFrame,
-        pagerange: Optional[range] = None,
-        postrange: Optional[range] = None,
+        pagerange: range | None = None,
+        postrange: range | None = None,
     ) -> None:
         """Initialize the Extractor by providing a dataframe and
         post/pageranges to specify the data to be analyzed. Ranges
@@ -127,7 +128,7 @@ class DataExtractor:
     def authors(self) -> int:
         return len(self.df["author"].unique())
 
-    def lookup_id(self, id: str) -> Optional[str]:
+    def lookup_id(self, id: str) -> str | None:
         """
         Lookup a user's name by their id. If None, the user never wrote
         something in that thread.
@@ -284,6 +285,47 @@ class DataExtractor:
         words = self.get_words_from_author(author)
         return words / messages
 
+    def get_authors_sorted_by_letters_per_symbol(
+        self, symbol: str
+    ) -> list[str]:
+        authors = self.get_authors()
+        authors_to_letters_per_symbol = {}
+        for author in authors:
+            authors_to_letters_per_symbol[author] = (
+                self.get_letters_per_symbol_for_author(author, symbol)
+            )
+        authors_to_letters_per_symbol = {
+            k: v for k, v in sorted(
+                authors_to_letters_per_symbol.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+        }
+        return list(authors_to_letters_per_symbol.keys())
+
+    def get_letters_per_symbol_for_author(
+        self, author: str, symbol: str
+    ) -> float | None:
+        with self.change_df(self.select_messages_from_author(author)):
+            letters = 0
+            for char, count in self.count_characters().items():
+                if char.isalpha():
+                    letters += count
+            symbols = self.count_character(symbol)
+            if symbols == 0:
+                return None
+            else:
+                return letters / symbols
+
+    def get_average_letters_per_symbol(self, symbol: str) -> float | None:
+        char_counts = self.count_characters()
+        letter_count = 0
+        for char in char_counts.copy():
+            if char.isalpha():
+                letter_count += char_counts[char]
+        symbol_count = self.count_character(symbol)
+        return letter_count / symbol_count if symbol_count > 0 else None
+
     def get_used_emojis(self) -> list[str]:
         all_emojis = self.df['emoji_frequency_mapping'].apply(
             lambda d: list(d.keys())
@@ -438,16 +480,30 @@ class DataExtractor:
         return Counter(authors)[author]
 
     def count_characters(self) -> dict[str, int]:
+        """
+        Only counts through words, punctuation and whitespaces are excluded.
+        """
         exploded = self.df["words"].explode()
         exploded = exploded[exploded.apply(lambda x: isinstance(x, str))]
         return dict(Counter("".join(exploded)))
 
+    def count_character(self, char: str) -> int:
+        exploded = self.df["content"].explode()
+        exploded = exploded[exploded.apply(lambda x: isinstance(x, str))]
+        return sum(word.count(char) for word in exploded)
+
     def count_first_characters(self) -> dict[str, int]:
+        """
+        Only counts through words, punctuation and whitespaces are excluded.
+        """
         exploded = self.df["words"].explode()
         exploded = exploded[exploded.apply(lambda x: isinstance(x, str))]
         return dict(Counter("".join(word[0] for word in exploded)))
 
     def count_last_characters(self) -> dict[str, int]:
+        """
+        Only counts through words, punctuation and whitespaces are excluded.
+        """
         exploded = self.df["words"].explode()
         exploded = exploded[exploded.apply(lambda x: isinstance(x, str))]
         return dict(Counter("".join(word[-1] for word in exploded)))
@@ -863,7 +919,7 @@ class DataVisualizer:
         Creates a bar chart of the top n emoji user, breaking down what
         emojis they used.
 
-        :param n: How many emoji users shall be included in the char, defaults
+        :param n: How many emoji users shall be included in the chart, defaults
         to 10
         :type n: int, optional
         :param n_emojis: How many different emojis should be shown, rest goes
@@ -1412,7 +1468,7 @@ class DataVisualizer:
     def letter_occurrences_bar(
         self,
         mode: Literal["count_all", "count_first", "count_last"] = "count_all",
-        chars: Optional[str] = string.ascii_lowercase + "äöüß",
+        chars: str | None = string.ascii_lowercase + "äöüß",
         case_insensitive: bool = True,
     ) -> Figure:
         """
@@ -1488,5 +1544,134 @@ class DataVisualizer:
             fig.suptitle("Buchstabenvorkommen letzter Buchstabe")
         fig.set_size_inches(
             fig.get_size_inches()[0], 2 + 0.2 * len(characters)
+        )
+        return fig
+
+    def top_n_letters_per_punctuation(
+        self,
+        n: int = 10,
+        symbols: str = ".,!?;:\"=-'*()[]{}/+#",
+    ) -> Figure:
+        """
+        <plot>
+        Create several horizontal bar charts displaying the amount of letters
+        per punctuation symbol, one chart per symbol. Players are sorted by
+        the total amount of posts.
+
+        :param n: The number of top players to display, defaults to 10
+        :type n: int, optional
+        :param symbols: The punctuation symbols to analyze, defaults to
+        ".,!?;:\"=-'*()[]{}/+#"
+        :type symbol: str, optional
+        :return: The horizontal bar chart.
+        :rtype: Figure
+        """
+        if not symbols or not set(symbols).issubset(set(string.punctuation)):
+            raise ValueError("symbols must contain valid punctuation symbols")
+
+        cols = 4
+        rows = math.ceil(len(symbols) / 4)
+        fig, axes = plt.subplots(
+            nrows=rows,
+            ncols=cols,
+            layout="constrained",
+            figsize=(4 * cols, 3 * rows)
+        )
+        fig.suptitle(f"Top {n} Vielschreiber: Buchstaben pro Satzzeichen")
+
+        for symbol, ax in zip(symbols, chain.from_iterable(axes)):
+            authors = self.data_extractor.get_authors_sorted_by_messages()[:n]
+            counts = []
+            for author in authors.copy():
+                val = self.data_extractor.get_letters_per_symbol_for_author(
+                    author, symbol
+                )
+                if val is not None:
+                    counts.append(val)
+                else:
+                    authors.remove(author)
+            authors.insert(0, "Durchschnitt")
+            counts.insert(
+                0, self.data_extractor.get_average_letters_per_symbol(symbol)
+            )
+            y_pos = np.arange(len(authors))
+            ax.barh(y_pos, counts, 0.8, align="edge")
+            ax.set_yticks(
+                [i + 0.4 for i in y_pos],
+                labels=authors,
+            )
+            ax.set_title(f"Symbol: {symbol}")
+            ax.set_xlabel("Buchstaben pro Satzzeichen")
+            counts_without_largest = counts.copy()
+            counts_without_largest.remove(max(counts))
+            if max(counts) / max(counts_without_largest) > 1.5:
+                ax.set_xscale("log")
+        return fig
+
+    def top_n_punctuation_distribution(
+        self,
+        n: int = 10,
+        symbols: str = ".,!?;:\"=-'*()[]{}/+#",
+    ) -> Figure:
+        """
+        <plot>
+        Create a stacked vertical bar charts displaying the distribution of
+        punctuation symbols per player, one chart per symbol. Players are
+        sorted by the total amount of posts.
+
+        :param n: The number of top players to display, defaults to 10
+        :type n: int, optional
+        :param symbols: The punctuation symbols to analyze, defaults to
+        ".,!?;:\"=-'*()[]{}/+#"
+        :type symbol: str, optional
+        :return: The stacked vertical bar chart.
+        :rtype: Figure
+        """
+        authors = self.data_extractor.get_authors_sorted_by_messages()[:n]
+        weights = {}
+        for i, author in enumerate(authors):
+            symbols_counts = {}
+            with self.data_extractor.change_df(
+                self.data_extractor.select_messages_from_author(author)
+            ):
+                for symbol in symbols:
+                    symbols_counts[symbol] = (
+                        self.data_extractor.count_character(symbol)
+                    )
+            total_symbols = sum(symbols_counts.values())
+            for symbol in symbols:
+                if i == 0:
+                    weights[symbol] = np.zeros(len(authors) + 1)
+                weights[symbol][i + 1] += (
+                    symbols_counts[symbol] / total_symbols
+                )
+
+        # Average
+        symbols_counts = {}
+        for symbol in symbols:
+            symbols_counts[symbol] = (
+                self.data_extractor.count_character(symbol)
+            )
+        total_symbols = sum(symbols_counts.values())
+        for symbol in symbols:
+            weights[symbol][0] += symbols_counts[symbol] / total_symbols
+        authors.insert(0, "Durchschnitt")
+
+        left = np.zeros(len(authors))
+        fig, ax = plt.subplots()
+        for symbol, weight_count in weights.items():
+            ax.barh(
+                authors,
+                weight_count,
+                0.5,
+                label=symbol,
+                left=left,
+            )
+            left += weight_count
+
+        legend_cols = len(symbols) // 8
+        ax.legend(loc="upper right", ncol=legend_cols, bbox_to_anchor=(1.315, 1))
+        fig.suptitle(
+            f"Satzzeichenverteilung der Top {n} Vielschreiber"
         )
         return fig
